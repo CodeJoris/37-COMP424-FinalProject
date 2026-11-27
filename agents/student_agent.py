@@ -168,12 +168,27 @@ class StudentAgent(Agent):
 
         for size in (SMALL, MEDIUM, LARGE):
             if self.reserve[size] - player[size].bit_count() > 0:
-                d = open_for[size] # eg. 0001 1111 1111 1111
-                while d: # ie. while d != 0                ^
-                    b = d & -d # find lowest set bit       | this uses the fact that -d = ~d + 1
-
+                destinations = open_for[size] #            eg. 0001 1111 1111 1100
+                while destinations: # ie. while d != 0                         ^
+                    b = destinations & -destinations # find lowest set bit     | this uses the fact that -d = ~d + 1 so d & -d = d & (~d + 1) =  0001 1111 1111 1100 & (1110 0000 0000 0011 + 1) 
+                                                                                                                                            # =  0001 1111 1111 1100 & (1110 0000 0000 0100) = 0000 0000 0000 0100 
                     moves.append((0, b, size))  # src 0 mean placement
-                    d ^= b # remove it   0001 1111 1111 1110 we see that this will remove all the 1s and so eventually we'll be out the loop
+                    destinations ^= b # remove it             0001 1111 1111 1110 we see that this will remove all the 1s and so eventually we'll be out the loop
+
+        if ALLOW_MOVES:
+            player_tops = (player[0] & ~M, player[1] & ~L, player[2]) # player_tops[size] is `player`'s top piece of size `size`. Not counted if it's covered since covered pieces can't be moved                  
+            for size in (SMALL, MEDIUM, LARGE):
+                src = player_tops[size] # eg. 0000 1000 0001 0000
+                while src:
+                    source_bit = src & -src # 0000 0000 0001 0000 using the eg.
+
+                    # then it's the same process as the placement; find all the places it can go
+                    destinations = open_for[size] 
+                    while destinations:
+                        destination_bit = destinations & -destinations
+                        moves.append((source_bit, destination_bit, size))
+                        destinations ^= destination_bit
+                    src ^= source_bit # remove the used source_bit -> eg. 0000 1000 0000 0000
 
         return moves
 
@@ -182,7 +197,7 @@ class StudentAgent(Agent):
         if src == 0: src = None 
         else: 
             index = (np.where(((src >> INDICES) & 1) == 1)[0][0])
-            src = (index//4, index%4)
+            src = (index//4, index%4) #row, col from index
 
         index = (np.where(((dest >> INDICES) & 1) == 1)[0][0])
         dest = (index//4, index%4)
