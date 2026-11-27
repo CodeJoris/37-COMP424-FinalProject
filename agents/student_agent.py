@@ -8,7 +8,7 @@ import numpy as np
 import time
 
 # precompute the bit shifts we'll use latter
-POWERS = (1 << (15 - np.arange(16))).astype(np.int16)
+POWERS = (1 << (15 - np.arange(16)))
 
 def after(board, reserves, player, move):
     """Return the position after `player` plays `move`. The original arrays are not changed.
@@ -70,7 +70,7 @@ class StudentAgent(Agent):
         to recover the row and col 
         """
         reshaped_board = board.reshape((16, 3))
-        self.obstacle = np.where(reshaped_board[:,0] == 3)[0].astype(np.int16)
+        self.obstacle = np.where(reshaped_board[:,0] == 3)[0][0].astype(np.int16)
 
     def convert_board_to_ints(self, board: np.array):
         """Return the Move you want to play.
@@ -101,10 +101,8 @@ class StudentAgent(Agent):
             active = ((layer[1] >> (15 - indices)) & 1) * int(layer[0])
             board[:,i%3] += active 
 
-        # # add the obstacle back
-        row, col = self.obstacle // 4, self.obstacle % 4
-        board[row, col, :] = 3
-        print(board.reshape(4,4,3)[0])
+        # add the obstacle back
+        board[self.obstacle, :] = OBSTACLE
         
         return board.reshape(4,4,3)
 
@@ -121,13 +119,11 @@ class StudentAgent(Agent):
         # move generator and evaluation function must too.
         # TODO: replace with your search. Keep (time.perf_counter() - start) < STEP_TIME_LIMIT - margin.
         moves = get_valid_moves(board, reserves, player)
-        # print(f'valid moves: {len(moves)}') 
-        # print(board)
+        self.register_obstacle(board)
         self.convert_board_to_ints(board)
-        print(board[0])
-        print(1)
-
         board2 = self.convert_ints_to_array()
+
+        print((board == board2).all())
 
 
         # print(moves)
