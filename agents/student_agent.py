@@ -2,26 +2,62 @@
 from agents.agent import Agent
 from store import register_agent
 from helpers import (Move, get_valid_moves, execute_move, check_winner,
-                     check_endgame, random_move, copy_state, top_view)
+                     check_endgame, random_move, copy_state, top_view, LINES)
 from constants import *
 import numpy as np
 import time
 
 # precompute the bit shifts we'll use latter
-POWERS = (1 << (15 - np.arange(16)))
+INDICES = np.arange(16)
+POWERS = (1 << (15 - INDICES))
 
-def after(board, reserves, player, move):
-    """Return the position after `player` plays `move`. The original arrays are not changed.
+def after(state, src, dest, size, player):
+    """returns the state (tuple of 6 np.uint16) after the move specified is done. 
+       Assumes mv is valid.
 
-    Takes:   board, reserves - the position before the move.
-             player          - the player who moves, 1 or 2.
-             move            - a legal Move for that player.
-    Returns: (board, reserves), new arrays with the move played.
-    Example: b2, r2 = after(board, reserves, 1, Move(None, (0, 0), LARGE))
-    """
-    b, r = copy_state(board, reserves)
-    execute_move(b, r, player, move)
-    return b, r
+    Takes: mv - (src, dest, size, player)
+                src  - None for a placement; otherwise the index (0-15) the piece is lifted from
+                dest - the index the piece goes to
+                size - SMALL, MEDIUM or LARGE (0, 1 or 2)
+                player - 1 or 2
+    """    
+    mv_mask = np.uint16(0)
+
+    if src is not None: 
+        # mask to remove the piece from src
+        mv_mask |= POWERS[src]
+
+    # make a mask to add the piece to dest
+    mv_mask |= POWERS[dest]
+    
+    current_state = list(state)
+    current_state[((player - 1) * 3) + size] ^= mv_mask
+
+    return tuple(current_state)
+
+def top_view(state):
+    """returns the top pieces owned by both players"""
+    s1, m1, l1, s2, m2, l2 = state
+
+    one_top = l1 | (m1 & ~l2) | (s1 & ~(l2 | m2))
+    two_top = l2 | (m2 & ~l1) | (s2 & ~(l1 | m1))
+
+    return one_top, two_top
+
+def check_winner(state, player, lines):
+    """returns the player that has a line (1 or 2) and -1 otherwise"""
+    one_top, two_top = top_view(state)
+
+    for line_mask in lines:
+        if player == 1 and (line_mask & one_top == line_mask):
+            return 1
+        elif player == 2 and (line_mask & two_top == line_mask):
+            return 2
+
+    return -1
+
+
+
 
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):
@@ -32,37 +68,19 @@ class StudentAgent(Agent):
         super().__init__()
         self.name = "StudentAgent"
         self.ply = 0
-        self.one_small = np.int16
-        self.one_medium = np.int16
-        self.one_large = np.int16
-        self.two_small = np.int16
-        self.two_medium = np.int16
-        self.two_large = np.int16
-        self.obstacle = np.int16
+        # to access [player, size]: state[(player - 1) * 3 + size]
+        # eg. [1, MEDIUM]: state[(1-1) * 3 + 1] = state[1] check
+        #     [2, LARGE]: state[(2-1) * 3 + 2] = state[5] check
+        self.state = (0,)*6
+        # copy of player 2's reserve after move 1 so it has all pieces
+        # eg. [2, 3, 3]
+        self.reserve = None
+        self.obstacle_mask = None
+        self.free = None
+        self.obstacle_index = None
+        self.initialized = False
 
         self.rng = np.random.default_rng()
-
-    # def check_move_validity(board, reserves, player, move, allow_move):
-    #     return True
-
-    # def execute_move(board: np.ndarray, reserves: np.ndarray, player: int, move: Move,
-    #              allow_moves: bool | None = None) -> None:
-    #     """Play `move` for `player`, changing `board` and `reserves` in place.
-
-    #     A placement takes the piece from the reserve. A board move lifts the piece from src, which
-    #     uncovers the piece under it, if any.
-    #     Raises ValueError if the move is illegal; nothing is changed then.
-    #     """
-    #     if not check_move_validity(board, reserves, player, move, allow_moves):
-    #         raise ValueError(f"illegal move for player {player}: {move!r}")
-    #     if move.is_placement():
-    #         reserves[player, move.size] -= 1
-    #     else:
-    #         r, c = move.src
-    #         board[r, c, move.size] = EMPTY            # only this size's slot: the pieces under it stay
-    #     r, c = move.dest
-    #     board[r, c, move.size] = player
-    #     return
 
     def register_obstacle(self, board):
         """store the index where the obstacle is on the
@@ -70,7 +88,11 @@ class StudentAgent(Agent):
         to recover the row and col 
         """
         reshaped_board = board.reshape((16, 3))
-        self.obstacle = np.where(reshaped_board[:,0] == 3)[0][0].astype(np.int16)
+        self.obstacle_index = np.where(reshaped_board[:,0] == 3)[0][0]
+        self.obstacle = POWERS[self.obstacle_index]
+        self.free = ~self.obstacle_mask
+        
+        self.initialized = True
 
     def convert_board_to_ints(self, board: np.array):
         """Return the Move you want to play.
@@ -86,25 +108,87 @@ class StudentAgent(Agent):
         player_two = (reshaped_board == 2)
 
         # matrix mult masks with the POWERS which effectivly gives the right binary rep of the grid
-        self.one_small, self.one_medium, self.one_large = POWERS @ player_one
-        self.two_small, self.two_medium, self.two_large = POWERS @ player_two
+        s1, m1, l1 = POWERS @ player_one
+        s2, m2, l2 = POWERS @ player_two
+
+        self.state = (s1, m1, l1, s2, m2, l2)
 
     def convert_ints_to_array(self):
         """convert our ints back to a numpy array to return the move"""
-        indices = np.arange(16)
-        board = np.zeros((16,3)).astype(np.int16)
+        board = np.zeros((16,3)).astype(int)
+        s1, m1, l1, s2, m2, l2 = self.state
         
-        layers = [(1,self.one_small), (1,self.one_medium), (1,self.one_large),
-                  (2,self.two_small), (2,self.two_medium), (2,self.two_large)]
+        layers = [(1,s1), (1,m1), (1,l1),
+                  (2,s2), (2,m2), (2,l2)]
 
         for i,layer in enumerate(layers):
-            active = ((layer[1] >> (15 - indices)) & 1) * int(layer[0])
+            active = ((layer[1] >> (15 - INDICES)) & 1) * int(layer[0])
             board[:,i%3] += active 
 
         # add the obstacle back
         board[self.obstacle, :] = OBSTACLE
         
         return board.reshape(4,4,3)
+
+    def register_lines(self, lines):
+        """translates the tuple of tuples of tuples into a tuple of int masks
+        
+        eg. LINES[4] = (((0,0),(1,0),(2,0),(3,0)), ((0,0), (0,1), ... )
+            self.lines = (2^16 | 2^12 | 2^8 | 2^4, 2^16 | 2^15 | 2^14 | 2^13, ...)
+
+        remember index = row * 4 + col
+        """
+        indicies_lines = []
+        for line in lines:
+            line_mask = 0
+            for row, col in line:
+                line_mask | POWERS[row * 4 + col]
+            if self.obstacle & line_mask:
+                indicies_lines.append(line_mask)
+
+        self.lines = indicies_lines
+
+    def get_valid_moves(self, state, player):
+        """returns a list of the legal moves in int format"""
+        s1, m1, l1, s2, m2, l2 = state
+        # slots with a large piece
+        L = l1 | l2
+        # slots with a large or medium
+        M = m1 | m2 | L
+        # slots with any piece
+        S = s1 | s2 | M
+
+        open_for = (self.free & ~S, self.free & ~M, self.free & ~L)
+        # open_for[size] is a mask of the open slots for a piece of size `size`
+
+        i = (player - 1) * 3 # indexing of the state tuple
+        player = state[i:i+3] # this holds the player's 3 layers ints
+        
+        moves = []
+
+        for size in (SMALL, MEDIUM, LARGE):
+            if self.reserve[size] - player[size].bit_count() > 0:
+                d = open_for[size] # eg. 0001 1111 1111 1111
+                while d: # ie. while d != 0                ^
+                    b = d & -d # find lowest set bit       | this uses the fact that -d = ~d + 1
+
+                    moves.append((0, b, size))  # src 0 mean placement
+                    d ^= b # remove it   0001 1111 1111 1110 we see that this will remove all the 1s and so eventually we'll be out the loop
+
+        return moves
+
+    def convert_to_move(self, src: int, dest: int, size: int):
+        """Return a Move object from bit representation of a move for final move"""
+        if src == 0: src = None 
+        else: 
+            index = (np.where(((src >> INDICES) & 1) == 1)[0][0])
+            src = (index//4, index%4)
+
+        index = (np.where(((dest >> INDICES) & 1) == 1)[0][0])
+        dest = (index//4, index%4)
+
+        return Move(src, dest, size)
+
 
     def step(self, board, reserves, player, opponent):
         """Return the Move you want to play.
@@ -119,25 +203,26 @@ class StudentAgent(Agent):
         # move generator and evaluation function must too.
         # TODO: replace with your search. Keep (time.perf_counter() - start) < STEP_TIME_LIMIT - margin.
         moves = get_valid_moves(board, reserves, player)
-        self.register_obstacle(board)
+
+        if not self.initialized:
+            # Look at player 2's reserve as that always has all pieces on the first move
+            self.reserve = reserves[2].copy()
+            self.register_lines(LINES[WIN_LENGTH])
+            self.register_obstacle(board)
+        
         self.convert_board_to_ints(board)
-        board2 = self.convert_ints_to_array()
 
-        print((board == board2).all())
-
-
-        # print(moves)
         safe = []                                   # moves after which the opponent cannot win at once
         for mv in moves:
-            b, r = after(board, reserves, player, mv)
-            w = check_winner(b, player)
+            state = after(board, reserves, player, mv)
+            w = check_winner(state, player, self.lines)
             if w == player:
                 return mv                           # this move wins the game now
             if w == opponent:
                 continue                            # lifting this piece uncovers the opponent's line
             # Keep the move only if no reply of the opponent wins at once.
-            opponent_wins = any(check_winner(after(b, r, opponent, om)[0], opponent) == opponent
-                                for om in get_valid_moves(b, r, opponent))
+            opponent_wins = any(check_winner(after(state, r, opponent, om)[0], opponent) == opponent
+                                for om in self.get_valid_moves(state, player))
             if not opponent_wins:
                 safe.append(mv)
         pool = safe or moves                        # every move loses at once: play any of them
