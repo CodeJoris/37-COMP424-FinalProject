@@ -9,7 +9,7 @@ import time
 
 # precompute the bit shifts we'll use latter
 INDICES = np.arange(16)
-POWERS = (1 << (15 - INDICES))
+POWERS = [1 << (15 - i) for i in range(16)]
 BOARD_MASK = 0b1111111111111111
 
 def after(state, src, dest, size, player):
@@ -108,16 +108,15 @@ class StudentAgent(Agent):
         Agent.step in agents/agent.py explains each argument and the time limit.
         
         """
-        # reshape in a mask with each col a layer
-        reshaped_board = board.reshape((16, 3))
-        player_one = (reshaped_board == 1)
-        player_two = (reshaped_board == 2)
+        s = [0,]*6
+        for size, layer in enumerate(board.reshape(16,3).T.tolist()):
+            for i, cell in enumerate(layer):
+                if cell == 1:
+                    s[size] |= POWERS[i]
+                if cell == 2:
+                    s[3 + size] |= POWERS[i]
 
-        # matrix mult masks with the POWERS which effectivly gives the right binary rep of the grid
-        s1, m1, l1 = POWERS @ player_one
-        s2, m2, l2 = POWERS @ player_two
-
-        self.state = (s1, m1, l1, s2, m2, l2)
+        self.state = tuple(s)
 
     def convert_ints_to_array(self):
         """convert our ints back to a numpy array to return the move"""
@@ -132,7 +131,7 @@ class StudentAgent(Agent):
             board[:,i%3] += active 
 
         # add the obstacle back
-        board[self.obstacle, :] = OBSTACLE
+        board[self.obstacle_index, :] = OBSTACLE
         
         return board.reshape(4,4,3)
 
@@ -207,11 +206,11 @@ class StudentAgent(Agent):
         """Return a Move object from bit representation of a move for final move"""
         if src == 0: src = None 
         else: 
-            index = (np.where(((src >> INDICES) & 1) == 1)[0][0])
-            src = (index//4, index%4) #row, col from index
+            index = 16 - src.bit_length() # .bit_length() returns the number of bits needed to make src
+            src = divmod(index, 4) # divmod returns (quotient, remainder) = (index // 4, index % 4) which is what i want
 
-        index = (np.where(((dest >> INDICES) & 1) == 1)[0][0])
-        dest = (index//4, index%4)
+        index = 16 - dest.bit_length()
+        dest = divmod(index, 4)
 
         return Move(src, dest, size)
 
@@ -228,30 +227,38 @@ class StudentAgent(Agent):
         # helpers.get_valid_moves / check_winner already respect them; your own
         # move generator and evaluation function must too.
         # TODO: replace with your search. Keep (time.perf_counter() - start) < STEP_TIME_LIMIT - margin.
+        self.ply += 2
 
         if not self.initialized:
             # Look at player 2's reserve as that always has all pieces on the first move
+            self.ply = player - 1
             self.reserve = reserves[2].copy()
             self.register_obstacle(board)
             self.register_lines(LINES[WIN_LENGTH])
         
         self.convert_board_to_ints(board)
+        board2 = self.convert_ints_to_array()
+        print((board == board2).all())
 
         moves = self.get_valid_moves(self.state, player)
-        
+
         safe = []                                   # moves after which the opponent cannot win at once
         for mv in moves:
             src, dest, size = mv
             state = after(self.state, src, dest, size, player)
             w = self.check_winner(state, player)
             if w == player:
-                return mv                           # this move wins the game now
+                return self.convert_to_move(*mv)                           # this move wins the game now
             if w == opponent:
                 continue                            # lifting this piece uncovers the opponent's line
             # Keep the move only if no reply of the opponent wins at once.
-            opponent_wins = any(self.check_winner(after(state, om[0], om[1], om[2], opponent)[0], opponent) == opponent
-                                for om in self.get_valid_moves(state, player))
+            opponent_wins = any(self.check_winner(after(state, om[0], om[1], om[2], opponent), opponent) == opponent
+                                for om in self.get_valid_moves(state, opponent))
             if not opponent_wins:
                 safe.append(mv)
         pool = safe or moves                        # every move loses at once: play any of them
-        return pool[int(self.rng.integers(len(pool)))]
+        sel_mv = pool[int(self.rng.integers(len(pool)))]
+        print(sel_mv)
+        sel_mv = self.convert_to_move(*sel_mv)
+        print(self.ply, sel_mv.src, sel_mv.dest, sel_mv.size)
+        return sel_mv
