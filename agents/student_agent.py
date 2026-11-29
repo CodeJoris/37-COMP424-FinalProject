@@ -30,6 +30,7 @@ def after(board, reserves, player, move):
 
 WIN_SCORE = 100000
 
+@register_agent("student_agent")
 class StudentAgent(Agent):
 
     def __init__(self):
