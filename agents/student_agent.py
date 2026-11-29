@@ -2,7 +2,7 @@
 from agents.agent import Agent
 from store import register_agent
 from helpers import (Move, get_valid_moves, execute_move, check_winner,
-                     check_endgame, random_move, copy_state, top_view, LINES)
+                     check_endgame, random_move, copy_state, top_view, LINES, check_move_validity)
 from constants import *
 import numpy as np
 import time
@@ -11,16 +11,17 @@ import time
 INDICES = np.arange(16)
 POWERS = [1 << (15 - i) for i in range(16)]
 BOARD_MASK = 0b1111111111111111
+WIN_SCORE = 100000
 
 def after(state, src, dest, size, player):
     """returns the state (tuple of 6 int) after the move specified is done. 
        Assumes mv is valid.
 
-    Takes: mv - (src, dest, size, player)
-                src  - None for a placement; otherwise the int mask that the piece is lifted from
-                dest - the int mask where the piece goes to
-                size - SMALL, MEDIUM or LARGE (0, 1 or 2)
-                player - 1 or 2
+    Takes:  state - 6 tuple of ints representing the board
+            src  - None for a placement; otherwise the int mask that the piece is lifted from
+            dest - the int mask where the piece goes to
+            size - SMALL, MEDIUM or LARGE (0, 1 or 2)
+            player - 1 or 2
     """ 
     mv_mask = src | dest
     
@@ -49,6 +50,10 @@ class StudentAgent(Agent):
         self.free = None
         self.obstacle_index = None
         self.initialized = False
+        self.name = "StudentAgent"
+        self.allow_moves = bool(ALLOW_MOVES)
+        self.win_length = int(WIN_LENGTH)
+        self.deadline = 0.0
 
         self.rng = np.random.default_rng(67)
 
@@ -216,18 +221,11 @@ class StudentAgent(Agent):
 
 
     def step(self, board, reserves, player, opponent):
-        """Return the Move you want to play.
+        """Pick a legal move using iterative deepening + alpha-beta."""
+        self.deadline = time.perf_counter() + max(
+            0.05, float(STEP_TIME_LIMIT) - 0.10
+        )
 
-        Takes: board, reserves - your own copies of the current position.
-               player, opponent - your player number (1 or 2) and the other one.
-        Agent.step in agents/agent.py explains each argument and the time limit.
-        """
-        start = time.perf_counter()
-        # ALLOW_MOVES and WIN_LENGTH (from constants) are the rule flags of this game.
-        # helpers.get_valid_moves / check_winner already respect them; your own
-        # move generator and evaluation function must too.
-        # TODO: replace with your search. Keep (time.perf_counter() - start) < STEP_TIME_LIMIT - margin.
-        self.ply += 2
 
         if not self.initialized:
             # Look at player 2's reserve as that always has all pieces on the first move
@@ -237,28 +235,127 @@ class StudentAgent(Agent):
             self.register_lines(LINES[WIN_LENGTH])
         
         self.convert_board_to_ints(board)
-        board2 = self.convert_ints_to_array()
-        print((board == board2).all())
 
-        moves = self.get_valid_moves(self.state, player)
+        root_moves = self.get_valid_moves(self.state, player)
 
-        safe = []                                   # moves after which the opponent cannot win at once
-        for mv in moves:
-            src, dest, size = mv
-            state = after(self.state, src, dest, size, player)
-            w = self.check_winner(state, player)
+        if not root_moves:
+            return random_move(board, reserves, player, self.rng)
+
+        # same as greedy agent, check instant win or lose
+        safe_moves = []
+        for mv in root_moves:
+            b2 = after(self.state, mv[0], mv[1], mv[2], player)
+            w = self.check_winner(b2, player)
             if w == player:
-                return self.convert_to_move(*mv)                           # this move wins the game now
-            if w == opponent:
-                continue                            # lifting this piece uncovers the opponent's line
-            # Keep the move only if no reply of the opponent wins at once.
-            opponent_wins = any(self.check_winner(after(state, om[0], om[1], om[2], opponent), opponent) == opponent
-                                for om in self.get_valid_moves(state, opponent))
-            if not opponent_wins:
-                safe.append(mv)
-        pool = safe or moves                        # every move loses at once: play any of them
-        sel_mv = pool[int(self.rng.integers(len(pool)))]
-        print(sel_mv)
-        sel_mv = self.convert_to_move(*sel_mv)
-        print(self.ply, sel_mv.src, sel_mv.dest, sel_mv.size)
-        return sel_mv
+                return mv
+            if w != opponent:
+                safe_moves.append(mv)
+
+
+        if safe_moves:
+             search_moves = safe_moves
+        else: 
+             search_moves = root_moves
+
+        best_move = search_moves[0]
+
+        # IDS
+        for depth in range(1, 10):
+
+            if time.perf_counter() >= self.deadline:
+                break
+           
+            ordered = [best_move] + [m for m in search_moves if m != best_move]
+
+            iter_best_move = best_move
+            iter_best_score = -np.inf
+            alpha = -np.inf
+            beta = np.inf
+
+            # having alpha beta prunning
+            try:
+                for mv in ordered:
+                    if time.perf_counter() >= self.deadline:
+                        raise TimeoutError
+
+                    b2 = after(self.state, mv[0], mv[1], mv[2], player)
+
+                    # check if win
+                    w = self.check_winner(b2, player)
+                    # if win the add score but if lose assign negative score
+                    if w == player:
+                        score = WIN_SCORE - 1
+                    elif w == opponent:
+                        score = -(WIN_SCORE - 1)
+                    else:
+                        # call alphabeta if not winning 
+                        score = -self.alphabeta( b2, opponent, player, depth - 1, -beta, -alpha, 1,)
+                    
+                    # check if having a better score, then update better move and better score
+                    if score > iter_best_score:
+                        iter_best_score = score
+                        iter_best_move = mv
+                    # update alpha
+                    if score > alpha:
+                        alpha = score
+            except TimeoutError:
+                break
+
+            best_move = iter_best_move
+
+            if iter_best_score >= WIN_SCORE - depth:
+                break
+
+        best_move = self.convert_to_move(*best_move)
+        # To make sure this best move is legal, either subjectly give random move better then force to lose
+        if check_move_validity(board, reserves, player, best_move):
+            return best_move
+        else: 
+            return random_move(board, reserves, player, self.rng)                           
+
+
+
+    def alphabeta(self, state, player, opponent, depth, alpha, beta, ply):
+        
+        # time check before eveything
+        if time.perf_counter() >= self.deadline:
+            raise TimeoutError
+
+        moves = self.get_valid_moves(state, player) #here
+        if not moves:
+            if self.allow_moves == True:
+                return -(WIN_SCORE - ply) 
+            else:
+                return 0
+
+            
+        if depth <= 0:
+            return self.evaluate(state, player, opponent)
+
+        best = -np.inf
+
+        for mv in moves:
+            if time.perf_counter() >= self.deadline:
+                raise TimeoutError
+
+            b2 = after(state, mv[0], mv[1], mv[2], player)
+            w = self.check_winner(b2, player)
+            if w == player:
+                score = WIN_SCORE - (ply + 1)
+            elif w == opponent:
+                score = -(WIN_SCORE - (ply + 1))
+            else:
+                score = -self.alphabeta(b2, opponent, player, depth - 1, -beta, -alpha, ply + 1)
+
+            # alpla beta part
+            if score > best:
+                best = score
+            if score > alpha:
+                alpha = score
+            if alpha >= beta:
+                break
+
+        return best
+
+    def evaluate(self, board, player, opponent):
+        return 0.0
