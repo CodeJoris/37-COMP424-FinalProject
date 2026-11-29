@@ -253,7 +253,7 @@ class StudentAgent(Agent):
             b2 = after(self.state, mv[0], mv[1], mv[2], player)
             w = self.check_winner(b2, player)
             if w == player:
-                return mv
+                return self.convert_to_move(*mv)
             if w != opponent:
                 safe_moves.append(mv)
 
@@ -312,12 +312,7 @@ class StudentAgent(Agent):
             if iter_best_score >= WIN_SCORE - depth:
                 break
 
-        best_move = self.convert_to_move(*best_move)
-        # To make sure this best move is legal, either subjectly give random move better then force to lose
-        if check_move_validity(board, reserves, player, best_move):
-            return best_move
-        else: 
-            return random_move(board, reserves, player, self.rng)                           
+        return self.convert_to_move(*best_move)                         
 
 
 
