@@ -1,17 +1,19 @@
 """Student agent: edit ONLY this file."""
+from __future__ import annotations
+
+import time
+import numpy as np
 from agents.agent import Agent
 from store import register_agent
-from helpers import (Move, get_valid_moves, execute_move, check_winner,
-                     check_endgame, random_move, copy_state, top_view, LINES, check_move_validity)
+from helpers import (Move, random_move, LINES)
 from constants import *
-import numpy as np
-import time
 
 # precompute the bit shifts we'll use latter
 INDICES = np.arange(16)
 POWERS = [1 << (15 - i) for i in range(16)]
 BOARD_MASK = 0b1111111111111111
 WIN_SCORE = 100000
+TEST_BUDGET = 1.9
 
 def after(state, src, dest, size, player):
     """returns the state (tuple of 6 int) after the move specified is done. 
@@ -50,7 +52,6 @@ class StudentAgent(Agent):
         self.free = None
         self.obstacle_index = None
         self.initialized = False
-        self.name = "StudentAgent"
         self.allow_moves = bool(ALLOW_MOVES)
         self.win_length = int(WIN_LENGTH)
         self.deadline = 0.0
@@ -222,10 +223,12 @@ class StudentAgent(Agent):
 
     def step(self, board, reserves, player, opponent):
         """Pick a legal move using iterative deepening + alpha-beta."""
-        self.deadline = time.perf_counter() + max(
-            0.05, float(STEP_TIME_LIMIT) - 0.10
-        )
-
+        
+        budget = TEST_BUDGET if TEST_BUDGET else float(STEP_TIME_LIMIT) - 0.15
+        self.t0 = time.perf_counter()
+        self.deadline = self.t0 + budget
+        self.ply += 2
+        self.depth = 0
 
         if not self.initialized:
             # Look at player 2's reserve as that always has all pieces on the first move
@@ -261,8 +264,10 @@ class StudentAgent(Agent):
 
         # IDS
         for depth in range(1, 10):
-
-            if time.perf_counter() >= self.deadline:
+            self.depth = depth
+            t = time.perf_counter()
+            if t >= self.deadline:
+                print(f'ply: {self.ply} reacher depth {self.depth} in {t - self.t0} seconds')
                 break
            
             ordered = [best_move] + [m for m in search_moves if m != best_move]
@@ -275,7 +280,9 @@ class StudentAgent(Agent):
             # having alpha beta prunning
             try:
                 for mv in ordered:
-                    if time.perf_counter() >= self.deadline:
+                    t = time.perf_counter()
+                    if t >= self.deadline:
+                        print(f'ply: {self.ply} reacher depth {self.depth} in {t - self.t0} seconds')
                         raise TimeoutError
 
                     b2 = after(self.state, mv[0], mv[1], mv[2], player)
@@ -318,7 +325,9 @@ class StudentAgent(Agent):
     def alphabeta(self, state, player, opponent, depth, alpha, beta, ply):
         
         # time check before eveything
-        if time.perf_counter() >= self.deadline:
+        t = time.perf_counter()
+        if t >= self.deadline:
+            print(f'ply: {self.ply} reacher depth {self.depth} in {t - self.t0} seconds')
             raise TimeoutError
 
         moves = self.get_valid_moves(state, player) #here
@@ -335,7 +344,9 @@ class StudentAgent(Agent):
         best = -np.inf
 
         for mv in moves:
-            if time.perf_counter() >= self.deadline:
+            t = time.perf_counter()
+            if t >= self.deadline:
+                print(f'ply: {self.ply} reacher depth {self.depth} in {t - self.t0} seconds')
                 raise TimeoutError
 
             b2 = after(state, mv[0], mv[1], mv[2], player)
