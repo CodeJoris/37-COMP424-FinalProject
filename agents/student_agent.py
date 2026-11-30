@@ -267,7 +267,7 @@ class StudentAgent(Agent):
             b2 = after(self.state, mv[0], mv[1], mv[2], player)
             w = self.check_winner(b2, player)
             if w == player:
-                return mv
+                return self.convert_to_move(*mv)
             if w != opponent:
                 safe_moves.append(mv)
 
@@ -281,6 +281,7 @@ class StudentAgent(Agent):
 
         # IDS
         for depth in range(1, 10):
+            self.depth = depth
 
             if time.perf_counter() >= self.deadline:
                 break
@@ -319,6 +320,7 @@ class StudentAgent(Agent):
                     if score > alpha:
                         alpha = score
             except TimeoutError:
+                print(f'final depth {self.depth}')
                 break
 
             best_move = iter_best_move
@@ -399,62 +401,15 @@ class StudentAgent(Agent):
         # If this was a board move (src != 0), XOR out the source square
         return h ^ zt[16 - src.bit_length()] if src else h
       
-    def evaluate(self, board, reserves, player, opponent):
-        def evaluate(self, board, reserves, player, opponent):
-
-        owners, sizes = top_view(board)
-
-        weights = [0, 10, 100, 1000, 5000]
-        size_weight = [5,50,100]
-
+    def evaluate(self, state, player, opponent):
+        s1, m1, l1, s2, m2, l2 = state
+        one = l1 | (m1 & ~l2) | (s1 & ~(l2 | m2))
+        two = l2 | (m2 & ~l1) | (s2 & ~(l1 | m1))
+        mine, theirs = (one, two) if player == PLAYER_1 else (two, one)
+        W = (0, 10, 100, 1000, 0)
         score = 0
-
-        for line in LINES[self.win_length]:
-
-            my_count = 0
-            opp_count = 0
-            my_size = 0
-            opp_size = 0
-            blocked = False
-
-            for r, c in line:
-                owner = owners[r][c]
-                size = int(sizes[r, c]);
-
-                if owner == OBSTACLE:
-                    blocked = True
-                break
-
-                if owner == 0:
-                    continue
-
-                if owner == player:
-                    my_count += 1
-                    if size == 0:
-                        my_size += size_weight[size]
-                    elif size == 1:
-                        my_size += size_weight[size]
-                    elif size == 2:
-                        my_size += size_weight[size]
- 
-                elif owner == opponent:
-                    opp_count += 1
-                    if size == 0:
-                        opp_size += size_weight[size]
-                    elif size == 1:
-                        opp_size += size_weight[size]
-                    elif size == 2:
-                        opp_size += size_weight[size]
-         
-
-        if blocked == True:
-            continue
-
-        if my_count == 0:
-            score -= weights[opp_count] + opp_size
-
-        if opp_count == 0:
-            score += weights[my_count] + my_size
-
-
+        for line in self.lines:              # already excludes obstacle lines
+            a, b = (mine & line).bit_count(), (theirs & line).bit_count()
+            if b == 0: score += W[a]
+            if a == 0: score -= W[b]
         return score
