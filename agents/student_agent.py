@@ -377,9 +377,6 @@ class StudentAgent(Agent):
 
         return best
 
-    def evaluate(self, board, player, opponent):
-        return 0.0
-
     # z hashing
     def compute_hash(self, state, player):
         """Compute the full Zobrist hash from scratch for the given state and player to move."""
@@ -401,3 +398,63 @@ class StudentAgent(Agent):
         h ^= self.z_turn ^ zt[16 - dest.bit_length()]
         # If this was a board move (src != 0), XOR out the source square
         return h ^ zt[16 - src.bit_length()] if src else h
+      
+    def evaluate(self, board, reserves, player, opponent):
+        def evaluate(self, board, reserves, player, opponent):
+
+        owners, sizes = top_view(board)
+
+        weights = [0, 10, 100, 1000, 5000]
+        size_weight = [5,50,100]
+
+        score = 0
+
+        for line in LINES[self.win_length]:
+
+            my_count = 0
+            opp_count = 0
+            my_size = 0
+            opp_size = 0
+            blocked = False
+
+            for r, c in line:
+                owner = owners[r][c]
+                size = int(sizes[r, c]);
+
+                if owner == OBSTACLE:
+                    blocked = True
+                break
+
+                if owner == 0:
+                    continue
+
+                if owner == player:
+                    my_count += 1
+                    if size == 0:
+                        my_size += size_weight[size]
+                    elif size == 1:
+                        my_size += size_weight[size]
+                    elif size == 2:
+                        my_size += size_weight[size]
+ 
+                elif owner == opponent:
+                    opp_count += 1
+                    if size == 0:
+                        opp_size += size_weight[size]
+                    elif size == 1:
+                        opp_size += size_weight[size]
+                    elif size == 2:
+                        opp_size += size_weight[size]
+         
+
+        if blocked == True:
+            continue
+
+        if my_count == 0:
+            score -= weights[opp_count] + opp_size
+
+        if opp_count == 0:
+            score += weights[my_count] + my_size
+
+
+        return score
