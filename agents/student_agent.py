@@ -1,13 +1,5 @@
-from __future__ import annotations
-
-import time
-import numpy as np
-import math
+"""Student agent: edit ONLY this file."""
 from agents.agent import Agent
-from helpers import (
-    Move, LINES, random_move, check_move_validity,
-    copy_state, execute_move, get_valid_moves, check_winner
-)
 from store import register_agent
 from helpers import (Move, get_valid_moves, execute_move, check_winner,
                      check_endgame, random_move, copy_state, top_view, LINES, check_move_validity)
@@ -20,6 +12,17 @@ INDICES = np.arange(16)
 POWERS = [1 << (15 - i) for i in range(16)]
 BOARD_MASK = 0b1111111111111111
 WIN_SCORE = 100000
+
+#Constants added for z hashing: 
+# Bitmasks for center squares (indices 5, 6, 9, 10) and corner squares (0, 3, 12, 15)
+CENTER_MASK = sum(POWERS[i] for i in (5, 6, 9, 10))
+CORNER_MASK = sum(POWERS[i] for i in (0, 3, 12, 15))
+INF = 1_000_000
+
+# Transposition table bound flags and maximum cache size
+TT_EXACT, TT_LOWER, TT_UPPER = 0, 1, 2
+MAX_TT = 200_000
+
 
 def after(state, src, dest, size, player):
     """returns the state (tuple of 6 int) after the move specified is done. 
@@ -42,6 +45,8 @@ def after(state, src, dest, size, player):
 class StudentAgent(Agent):
     margin = 0.5
     def __init__(self):
+        """Set up your agent. This runs once per game, before the first move, and must finish
+        within INIT_TIME_LIMIT seconds."""
         super().__init__()
         self.name = "StudentAgent"
         self.ply = 0
@@ -62,6 +67,15 @@ class StudentAgent(Agent):
         self.deadline = 0.0
 
         self.rng = np.random.default_rng(67)
+
+        # For z hashing, table 
+        # Precompute random 64-bit Zobrist keys for each [layer (0..5)][cell (0..15)] and turn
+        self.nodes = 0
+        z_rng = np.random.default_rng(2026)
+        self.z_table = z_rng.integers(1, 1 << 63, size=(6, 16), dtype=np.uint64).tolist()
+        self.z_turn = int(z_rng.integers(1, 1 << 63, dtype=np.uint64))
+        # Cache mapping Zobrist hash -> (depth, score, bound_flag, best_move)
+        self.tt = {}
 
     def register_obstacle(self, board):
         """store the index where the obstacle is on the
@@ -253,7 +267,7 @@ class StudentAgent(Agent):
             b2 = after(self.state, mv[0], mv[1], mv[2], player)
             w = self.check_winner(b2, player)
             if w == player:
-                return self.convert_to_move(*mv)
+                return mv
             if w != opponent:
                 safe_moves.append(mv)
 
@@ -312,7 +326,12 @@ class StudentAgent(Agent):
             if iter_best_score >= WIN_SCORE - depth:
                 break
 
-        return self.convert_to_move(*best_move)                         
+        best_move = self.convert_to_move(*best_move)
+        # To make sure this best move is legal, either subjectly give random move better then force to lose
+        if check_move_validity(board, reserves, player, best_move):
+            return best_move
+        else: 
+            return random_move(board, reserves, player, self.rng)                           
 
 
 
@@ -358,6 +377,28 @@ class StudentAgent(Agent):
 
         return best
 
+    # z hashing
+    def compute_hash(self, state, player):
+        """Compute the full Zobrist hash from scratch for the given state and player to move."""
+        # XOR turn key if it is Player 2's turn
+        h = self.z_turn if player == PLAYER_2 else 0
+        for layer, mask in enumerate(state):
+            zt = self.z_table[layer]
+            # Iterate through each set bit (occupied square) in this layer
+            while mask:
+                b = mask & -mask
+                h ^= zt[16 - b.bit_length()]
+                mask ^= b
+        return h
+
+    def update_hash(self, h, src, dest, size, player):
+        """Incrementally update Zobrist hash after a move without rescanning the board."""
+        zt = self.z_table[(player - 1) * 3 + size]
+        # Toggle side-to-move and XOR in the destination square
+        h ^= self.z_turn ^ zt[16 - dest.bit_length()]
+        # If this was a board move (src != 0), XOR out the source square
+        return h ^ zt[16 - src.bit_length()] if src else h
+      
     def evaluate(self, board, reserves, player, opponent):
         def evaluate(self, board, reserves, player, opponent):
 
