@@ -267,6 +267,7 @@ class StudentAgent(Agent):
             b2 = after(self.state, mv[0], mv[1], mv[2], player)
             w = self.check_winner(b2, player)
             if w == player:
+                print("WIN!")
                 return self.convert_to_move(*mv)
             if w != opponent:
                 safe_moves.append(mv)
@@ -278,6 +279,9 @@ class StudentAgent(Agent):
              search_moves = root_moves
 
         best_move = search_moves[0]
+
+        # compute the hash for the current game state
+        h0 = self.compute_hash(self.state, player)
 
         # IDS
         for depth in range(1, 10):
@@ -310,7 +314,7 @@ class StudentAgent(Agent):
                         score = -(WIN_SCORE - 1)
                     else:
                         # call alphabeta if not winning 
-                        score = -self.alphabeta( b2, opponent, player, depth - 1, -beta, -alpha, 1,)
+                        score = -self.alphabeta( b2, opponent, player, depth - 1, -beta, -alpha, 1, self.update_hash(h0, mv[0], mv[1], mv[2], player))
                     
                     # check if having a better score, then update better move and better score
                     if score > iter_best_score:
@@ -337,45 +341,93 @@ class StudentAgent(Agent):
 
 
 
-    def alphabeta(self, state, player, opponent, depth, alpha, beta, ply):
-        
-        # time check before eveything
-        if time.perf_counter() >= self.deadline:
-            raise TimeoutError
+    def alphabeta(self, state, player, opponent, depth, alpha, beta, ply, h):
+        self.nodes += 1
+        # time check every 1000 nodes to not do it every
+        if self.nodes % 1000 == 0 and time.perf_counter() >= self.deadline:
+            raise TimeoutError 
 
-        moves = self.get_valid_moves(state, player) #here
+        # check leaf
+        if depth <= 0:
+            return self.evaluate(state, player, opponent)
+
+        # transposition table look up
+        alphai = alpha
+        tt_entry = self.tt.get(h) # 4 tuple (depth, best, flag, best_mv), use get(h_) instead of dict[h] to get None if the entry isn't registered yet
+        if tt_entry is not None:
+            entry_depth, entry_best, entry_flag, entry_best_mv = tt_entry
+            # an entry is only valid if its depth is >= the depth we are currently searching at
+            if entry_depth >= depth:
+
+                # when we know the exact value return it
+                if entry_flag == TT_EXACT:
+                    return entry_best
+                
+                # when we have a lower bound, set our alpha to it (if it increases alpha, thats why max)
+                if entry_flag == TT_LOWER:
+                    alpha = max(entry_best, alpha)
+
+                # when we have an upper bound, set our beta to it (if it decreases beta, thats why min)
+                else:
+                    beta = min(entry_best, beta)
+
+                # alpha beta condition might already be satified in which case we can return the stored best score
+                if alpha >= beta:
+                    return entry_best
+
+        # generate moves + initialize search vars
+        best = -np.inf
+        moves = self.get_valid_moves(state, player) 
+
         if not moves:
             if self.allow_moves == True:
                 return -(WIN_SCORE - ply) 
             else:
                 return 0
 
-            
-        if depth <= 0:
-            return self.evaluate(state, player, opponent)
+        # use our stored best move, this means placing it at the front of our moves list
+        if tt_entry is not None and entry_best_mv in moves:
+            moves.remove(entry_best_mv)
+            moves.insert(0, entry_best_mv)
+        
+        best_mv = moves[0]
 
-        best = -np.inf
-
+        # iterate through the children
         for mv in moves:
-            if time.perf_counter() >= self.deadline:
-                raise TimeoutError
-
+            # excute the move (creates a new board)
             b2 = after(state, mv[0], mv[1], mv[2], player)
             w = self.check_winner(b2, player)
+            # if the move creates a winner
             if w == player:
                 score = WIN_SCORE - (ply + 1)
             elif w == opponent:
                 score = -(WIN_SCORE - (ply + 1))
+            # if the move doesn't create a direct winner do alpha beta
             else:
-                score = -self.alphabeta(b2, opponent, player, depth - 1, -beta, -alpha, ply + 1)
+                score = -self.alphabeta(b2, opponent, player, depth - 1, -beta, -alpha, ply + 1, self.update_hash(h, mv[0], mv[1], mv[2], player))
 
             # alpla beta part
             if score > best:
                 best = score
+                # update best move when best improves
+                best_mv = mv
             if score > alpha:
                 alpha = score
             if alpha >= beta:
                 break
+
+
+        if best <= alphai: # best is an upper bound, we found no better
+            flag = TT_UPPER
+
+        elif best >= beta: # best is a low bound, we found greater than beta
+            flag = TT_LOWER
+
+        else: # if alpha < best < beta then best is exact  
+            flag = TT_EXACT
+
+        # update out transposition table with the best found move for this node
+        self.tt[h] = (depth, best, flag, best_mv)
 
         return best
 
