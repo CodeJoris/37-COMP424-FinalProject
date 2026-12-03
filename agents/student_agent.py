@@ -21,7 +21,7 @@ INF = 1_000_000
 
 # Transposition table bound flags and maximum cache size
 TT_EXACT, TT_LOWER, TT_UPPER = 0, 1, 2
-MAX_TT = 200_000
+MAX_TT = 600_000 # one entry is (depth: int, best: int, flag: int, best_mv: 3tuple of ints) = 6 ints 
 
 
 def after(state, src, dest, size, player):
@@ -72,7 +72,7 @@ class StudentAgent(Agent):
         # Precompute random 64-bit Zobrist keys for each [layer (0..5)][cell (0..15)] and turn
         self.nodes = 0
         z_rng = np.random.default_rng(2026)
-        self.z_table = z_rng.integers(1, 1 << 63, size=(6, 16), dtype=np.uint64).tolist()
+        self.z_table = z_rng.integers(1, 1 << 63, size=(6, 16), dtype=np.uint64).tolist() # (6, 16) for the 6 sizes and 16 squares
         self.z_turn = int(z_rng.integers(1, 1 << 63, dtype=np.uint64))
         # Cache mapping Zobrist hash -> (depth, score, bound_flag, best_move)
         self.tt = {}
@@ -246,6 +246,9 @@ class StudentAgent(Agent):
             0.05, float(STEP_TIME_LIMIT) - 0.10
         )
 
+        # run the transposition table size check once per step (avoids going ovre 500MB)
+        if len(self.tt) >= MAX_TT:
+            self.tt = {}
 
         if not self.initialized:
             # Look at player 2's reserve as that always has all pieces on the first move
@@ -267,7 +270,7 @@ class StudentAgent(Agent):
             b2 = after(self.state, mv[0], mv[1], mv[2], player)
             w = self.check_winner(b2, player)
             if w == player:
-                print("WIN!")
+                # print("WIN!")
                 return self.convert_to_move(*mv)
             if w != opponent:
                 safe_moves.append(mv)
@@ -324,7 +327,7 @@ class StudentAgent(Agent):
                     if score > alpha:
                         alpha = score
             except TimeoutError:
-                print(f'final depth {self.depth}')
+                # print(f'final depth {self.depth}')
                 break
 
             best_move = iter_best_move
@@ -426,7 +429,7 @@ class StudentAgent(Agent):
         else: # if alpha < best < beta then best is exact  
             flag = TT_EXACT
 
-        # update out transposition table with the best found move for this node
+        # update our transposition table with the best found move for this node
         self.tt[h] = (depth, best, flag, best_mv)
 
         return best
@@ -454,14 +457,37 @@ class StudentAgent(Agent):
         return h ^ zt[16 - src.bit_length()] if src else h
       
     def evaluate(self, state, player, opponent):
+        """Eval function that takes into account size of the pieces"""
         s1, m1, l1, s2, m2, l2 = state
-        one = l1 | (m1 & ~l2) | (s1 & ~(l2 | m2))
-        two = l2 | (m2 & ~l1) | (s2 & ~(l1 | m1))
-        mine, theirs = (one, two) if player == PLAYER_1 else (two, one)
-        W = (0, 10, 100, 1000, 0)
+        # general size masks
+        L = l1 | l2
+        M = L | m1 | m2
+        # top pieces per size
+        one_size = ((s1 & ~M), (m1 & ~L), l1)
+        two_size = ((s2 & ~M), (m2 & ~L), l2)
+        mine_size, theirs_size = (one_size, two_size) if player == PLAYER_1 else (two_size, one_size)
+        # general top pieces
+        mine = mine_size[0] | mine_size[1] | mine_size[2]
+        theirs = theirs_size[0] | theirs_size[1] | theirs_size[2]
+        # weights
+        weights = (0, 10, 100, 1000, 0) # 0,1,2,3,4 pieces
+        size_weights = (1,3,6) # small, medium large, large is better, it can't be gobbled
+
         score = 0
         for line in self.lines:              # already excludes obstacle lines
+            # check how many pieces each player has on the line
             a, b = (mine & line).bit_count(), (theirs & line).bit_count()
-            if b == 0: score += W[a]
-            if a == 0: score -= W[b]
+            sz = 0
+            # if opponent has pieces in the line while a doesn't
+            if a == 0 and b: 
+                # check which size pieces oppponent has on that line and weight accordingly
+                for size in (SMALL, MEDIUM, LARGE):
+                    sz += (theirs_size[size] & line).bit_count() * size_weights[size]
+                # divide my number of pieces to get an average (keeps the ordering with lower magntitude)
+                score -= sz * weights[b] / b
+            # same but switch roles
+            elif b == 0 and a:
+                for size in (SMALL, MEDIUM, LARGE):
+                    sz += (mine_size[size] & line).bit_count() * size_weights[size]
+                score += sz * weights[a] / a
         return score
