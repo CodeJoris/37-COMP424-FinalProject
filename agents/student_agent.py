@@ -22,7 +22,28 @@ INF = 1_000_000
 # Transposition table bound flags and maximum cache size
 TT_EXACT, TT_LOWER, TT_UPPER = 0, 1, 2
 MAX_TT = 600_000 # one entry is (depth: int, best: int, flag: int, best_mv: 3tuple of ints) = 6 ints 
+MAX_DEPTH = 13
 
+# weights
+WEIGHTS = (0, 10, 100, 1000) # 0,1,2,3 pieces
+
+def make_win_table(lines):
+    """win[top_mask] = 1 if top_mask contains a line"""
+    win = bytearray(1<<16) # compact list of 2**16 bytes around 64kB
+
+    # go through all lines
+    for line in lines:
+
+        rest = BOARD_MASK ^ line
+        subset = rest
+
+        while subset:
+            win[subset | line] = 1
+            subset = (subset - 1) & rest # iterate through all the rest board positions ->0 eventually
+
+        win[line] = 1
+
+    return win
 
 def after(state, src, dest, size, player):
     """returns the state (tuple of 6 int) after the move specified is done. 
@@ -60,6 +81,7 @@ class StudentAgent(Agent):
         self.obstacle_mask = None
         self.free = None
         self.obstacle_index = None
+        self.win_table = None
         self.initialized = False
         self.name = "StudentAgent"
         self.allow_moves = bool(ALLOW_MOVES)
@@ -89,20 +111,6 @@ class StudentAgent(Agent):
         
         self.initialized = True
 
-    def has_line(self, mask: int):
-        """returns true if the inputed mask has a line
-        
-        Takes: mask - an int representing a player's top view pieces
-               eg. one_top, two_top = top_view(state)
-                   # one_top = 15 = 0b0000000000001111 (this represents the line at the very bottom of the board)
-                   one_wins = self.has_line(one_top)
-        """
-        for line in self.lines:
-            if mask & line == line:
-                return True
-
-        return False
-
     def check_winner(self, state: int, last_mover: int):
         """returns the winning player's number or 0 if no winners"""
         s1, m1, l1, s2, m2, l2 = state
@@ -111,15 +119,15 @@ class StudentAgent(Agent):
         two_top = l2 | (m2 & ~l1) | (s2 & ~(l1 | m1))
 
         if last_mover == PLAYER_1: # then check player 2 first
-            if self.has_line(two_top):
+            if self.win_table[two_top]:
                 return 2
-            if self.has_line(one_top):
+            if self.win_table[one_top]:
                 return 1
 
         elif last_mover == PLAYER_2: # then check player 1 first
-            if self.has_line(one_top):
+            if self.win_table[one_top]:
                 return 1
-            if self.has_line(two_top):
+            if self.win_table[two_top]:
                 return 2
 
         # if nothing returned at this point, then no lines detected (no winners)
@@ -177,6 +185,7 @@ class StudentAgent(Agent):
                 indicies_lines.append(line_mask)
 
         self.lines = indicies_lines
+        self.win_table = make_win_table(self.lines)
 
     def get_valid_moves(self, state, player):
         """returns a list of the legal moves in int mask format
@@ -243,7 +252,7 @@ class StudentAgent(Agent):
     def step(self, board, reserves, player, opponent):
         """Pick a legal move using iterative deepening + alpha-beta."""
         self.deadline = time.perf_counter() + max(
-            0.05, float(STEP_TIME_LIMIT) - 0.10
+            0.05, float(STEP_TIME_LIMIT) - 0.20
         )
 
         # run the transposition table size check once per step (avoids going ovre 500MB)
@@ -287,7 +296,7 @@ class StudentAgent(Agent):
         h0 = self.compute_hash(self.state, player)
 
         # IDS
-        for depth in range(1, 10):
+        for depth in range(1, MAX_DEPTH + 1):
             self.depth = depth
 
             if time.perf_counter() >= self.deadline:
@@ -407,7 +416,11 @@ class StudentAgent(Agent):
                 score = -(WIN_SCORE - (ply + 1))
             # if the move doesn't create a direct winner do alpha beta
             else:
-                score = -self.alphabeta(b2, opponent, player, depth - 1, -beta, -alpha, ply + 1, self.update_hash(h, mv[0], mv[1], mv[2], player))
+                h2 = None
+                # only update hash if its gonna be used
+                if depth - 1 > 0:
+                    h2 = self.update_hash(h, mv[0], mv[1], mv[2], player)
+                score = -self.alphabeta(b2, opponent, player, depth - 1, -beta, -alpha, ply + 1, h2)
 
             # alpla beta part
             if score > best:
@@ -469,25 +482,16 @@ class StudentAgent(Agent):
         # general top pieces
         mine = mine_size[0] | mine_size[1] | mine_size[2]
         theirs = theirs_size[0] | theirs_size[1] | theirs_size[2]
-        # weights
-        weights = (0, 10, 100, 1000, 0) # 0,1,2,3,4 pieces
-        size_weights = (1,3,6) # small, medium large, large is better, it can't be gobbled
 
         score = 0
         for line in self.lines:              # already excludes obstacle lines
             # check how many pieces each player has on the line
             a, b = (mine & line).bit_count(), (theirs & line).bit_count()
-            sz = 0
             # if opponent has pieces in the line while a doesn't
             if a == 0 and b: 
-                # check which size pieces oppponent has on that line and weight accordingly
-                for size in (SMALL, MEDIUM, LARGE):
-                    sz += (theirs_size[size] & line).bit_count() * size_weights[size]
                 # divide my number of pieces to get an average (keeps the ordering with lower magntitude)
-                score -= sz * weights[b] / b
+                score -= WEIGHTS[b]
             # same but switch roles
             elif b == 0 and a:
-                for size in (SMALL, MEDIUM, LARGE):
-                    sz += (mine_size[size] & line).bit_count() * size_weights[size]
-                score += sz * weights[a] / a
+                score += WEIGHTS[a]
         return score
