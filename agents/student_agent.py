@@ -255,6 +255,8 @@ class StudentAgent(Agent):
             0.05, float(STEP_TIME_LIMIT) - 0.20
         )
 
+        self.hist = {}
+
         # run the transposition table size check once per step (avoids going ovre 500MB)
         if len(self.tt) >= MAX_TT:
             self.tt = {}
@@ -390,6 +392,7 @@ class StudentAgent(Agent):
         # generate moves + initialize search vars
         best = -np.inf
         moves = self.get_valid_moves(state, player) 
+        moves.sort(key=lambda m: self.hist.get(m,0), reverse =True) 
 
         if not moves:
             if self.allow_moves == True:
@@ -430,6 +433,7 @@ class StudentAgent(Agent):
             if score > alpha:
                 alpha = score
             if alpha >= beta:
+                self.hist[mv] = self.hist.get(mv, 0) + depth * depth
                 break
 
 
