@@ -25,7 +25,12 @@ MAX_TT = 600_000 # one entry is (depth: int, best: int, flag: int, best_mv: 3tup
 MAX_DEPTH = 13
 
 # weights
-WEIGHTS = (0, 10, 100, 1000) # 0,1,2,3 pieces
+ME_OPEN = (None, (42.5, -1.3, -1.4), (45.0, 53.5, 16.2), (1097.9, 618.6, -31.7))
+TH_OPEN = (None, (-50.1, 5.8, -19.8), (-42.6, -49.4, -20.5), (-110.9, -105.3, -22.3))
+ME_GOB_S, ME_GOB_M, TH_GOB_S, TH_GOB_M = 209.8, 174.8, -145.0, -143.2
+ME_RES = (7.9, 68.8, -34.8)
+TH_RES = (-3.9, -65.4, 17.3)
+
 
 def make_win_table(lines):
     """win[top_mask] = 1 if top_mask contains a line"""
@@ -266,6 +271,7 @@ class StudentAgent(Agent):
             self.ply = player - 1
             self.reserve = reserves[2].copy()
             self.register_obstacle(board)
+            self.res_int = tuple(int(x) for x in self.reserve)   # starting reserve as ints, for evaluate()
             self.register_lines(LINES[WIN_LENGTH])
         
         self.convert_board_to_ints(board)
@@ -474,28 +480,48 @@ class StudentAgent(Agent):
         return h ^ zt[16 - src.bit_length()] if src else h
       
     def evaluate(self, state, player, opponent):
-        """Eval function that takes into account size of the pieces"""
+        """Linear eval with fitted weights on self play."""
         s1, m1, l1, s2, m2, l2 = state
-        # general size masks
         L = l1 | l2
         M = L | m1 | m2
-        # top pieces per size
-        one_size = ((s1 & ~M), (m1 & ~L), l1)
-        two_size = ((s2 & ~M), (m2 & ~L), l2)
-        mine_size, theirs_size = (one_size, two_size) if player == PLAYER_1 else (two_size, one_size)
-        # general top pieces
-        mine = mine_size[0] | mine_size[1] | mine_size[2]
-        theirs = theirs_size[0] | theirs_size[1] | theirs_size[2]
 
-        score = 0
-        for line in self.lines:              # already excludes obstacle lines
-            # check how many pieces each player has on the line
-            a, b = (mine & line).bit_count(), (theirs & line).bit_count()
-            # if opponent has pieces in the line while a doesn't
-            if a == 0 and b: 
-                # divide my number of pieces to get an average (keeps the ordering with lower magntitude)
-                score -= WEIGHTS[b]
-            # same but switch roles
-            elif b == 0 and a:
-                score += WEIGHTS[a]
-        return score
+        # pov checking
+        if player == PLAYER_1:
+            ms, mm, ml, ts, tm, tl = s1 & ~M, m1 & ~L, l1, s2 & ~M, m2 & ~L, l2
+            ra, rb, rc, qa, qb, qc = s1, m1, l1, s2, m2, l2
+        else:
+            ms, mm, ml, ts, tm, tl = s2 & ~M, m2 & ~L, l2, s1 & ~M, m1 & ~L, l1
+            ra, rb, rc, qa, qb, qc = s2, m2, l2, s1, m1, l1
+
+        mine = ms | mm | ml
+        theirs = ts | tm | tl
+        score = 0.0
+        for line in self.lines:
+            a = (mine & line).bit_count()
+            b = (theirs & line).bit_count()
+
+            # uncontested lines feature
+            if b == 0:
+                if a:
+                    w = ME_OPEN[a] # weights depend on how many are on the line
+                    score += w[0] * (ms & line).bit_count() + w[1] * (mm & line).bit_count() + w[2] * (ml & line).bit_count()
+            elif a == 0:
+                w = TH_OPEN[b]
+                score += w[0] * (ts & line).bit_count() + w[1] * (tm & line).bit_count() + w[2] * (tl & line).bit_count()
+
+            # almost full line feature
+            elif a == 3:
+                if ts & line: # different weight for small and medium because its easier to gobble a small
+                    score += ME_GOB_S
+                elif tm & line:
+                    score += ME_GOB_M
+            elif b == 3:
+                if ms & line:
+                    score += TH_GOB_S
+                elif mm & line:
+                    score += TH_GOB_M
+
+        # reserve feature, keeping a medium in reserve is good because it can gobble a small at any time (no risk of being blocked by enemies large)
+        r0, r1, r2 = self.res_int
+        return (score + ME_RES[0] * (r0 - ra.bit_count()) + ME_RES[1] * (r1 - rb.bit_count()) + ME_RES[2] * (r2 - rc.bit_count())
+                + TH_RES[0] * (r0 - qa.bit_count()) + TH_RES[1] * (r1 - qb.bit_count()) + TH_RES[2] * (r2 - qc.bit_count()))
